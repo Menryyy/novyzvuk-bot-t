@@ -28,7 +28,7 @@ db.execute("create table if not exists tracks(id integer primary key autoincreme
 db.execute("create table if not exists votes(track_id int, user_id int, score int, primary key(track_id, user_id))")
 db.execute("create table if not exists playlist(user_id int, track_id int, primary key(user_id, track_id))")
 db.execute("create table if not exists artists(user_id integer primary key, name text, tg text, bio text default '', sc text default '')")
-for col in ("author_id int", "file_id text", "msg_id int", "created int"):
+for col in ("author_id int", "file_id text", "msg_id int", "created int", "msg2 int"):
     try:
         db.execute(f"alter table tracks add column {col}")
     except sqlite3.OperationalError:
@@ -182,13 +182,13 @@ async def publish(user, msg: Message, photo=None):
     if photo:
         post = await bot.send_photo(CHANNEL_ID, photo[-1].file_id,
                                     caption=caption(tid), parse_mode="HTML", reply_markup=rating_kb(tid))
-        await bot.send_audio(CHANNEL_ID, p["file_id"], reply_to_message_id=post.message_id)
-        mid = post.message_id
+        second = await bot.send_audio(CHANNEL_ID, p["file_id"], reply_to_message_id=post.message_id)
+        mid, mid2 = post.message_id, second.message_id
     else:
         sent = await bot.send_audio(CHANNEL_ID, p["file_id"],
                                     caption=caption(tid), parse_mode="HTML", reply_markup=rating_kb(tid))
-        mid = sent.message_id
-    db.execute("update tracks set msg_id=? where id=?", (mid, tid))
+        mid, mid2 = sent.message_id, None
+    db.execute("update tracks set msg_id=?, msg2=? where id=?", (mid, mid2, tid))
     db.commit()
     await msg.answer(
         "✅ <b>Готово! Твой трек опубликован</b>\n\n"
@@ -545,6 +545,39 @@ async def api_playlist(req):
     return web.json_response({"ok": True})
 
 
+async def api_delete(req):
+    u = user_from_init(req.headers.get("X-Init-Data", ""))
+    if not u:
+        return err("Открой приложение из Telegram", 401)
+    tid = int((await req.json()).get("track", 0))
+    row = db.execute("select author_id, msg_id, msg2 from tracks where id=?", (tid,)).fetchone()
+    if not row:
+        return err("Трек не найден", 404)
+    if row[0] != u["id"]:
+        return err("Удалять можно только свои треки", 403)
+    channel_ok = True
+    for mid in (row[1], row[2]):
+        if mid:
+            try:
+                await bot.delete_message(CHANNEL_ID, mid)
+            except Exception as e:
+                channel_ok = False
+                print("Не удалось удалить пост в канале:", repr(e))
+    vids = [r[0] for r in db.execute("select id from vids where track_id=?", (tid,))]
+    for v in vids:
+        db.execute("delete from vvotes where vid=?", (v,))
+    for q in ("delete from vids where track_id=?", "delete from votes where track_id=?",
+              "delete from playlist where track_id=?", "delete from tracks where id=?"):
+        db.execute(q, (tid,))
+    db.commit()
+    for name in [f"audio{tid}.mp3"] + [f"video{v}.mp4" for v in vids]:
+        try:
+            os.remove(os.path.join(DATA_DIR, "cache", name))
+        except OSError:
+            pass
+    return web.json_response({"ok": True, "channel": channel_ok})
+
+
 async def index(req):
     return web.FileResponse(os.path.join(os.path.dirname(os.path.abspath(__file__)), "miniapp", "index.html"),
                             headers={"Cache-Control": "no-store"})
@@ -552,7 +585,7 @@ async def index(req):
 
 async def main():
     app = web.Application()
-    app.add_routes([web.get("/", index), web.get("/photo/{uid}", photo_route), web.get("/media/{kind}/{id}", media), web.post("/api/vrate", api_vrate), web.get("/api/bootstrap", api_bootstrap),
+    app.add_routes([web.get("/", index), web.get("/photo/{uid}", photo_route), web.get("/media/{kind}/{id}", media), web.post("/api/vrate", api_vrate), web.post("/api/delete", api_delete), web.get("/api/bootstrap", api_bootstrap),
                     web.post("/api/rate", api_rate), web.post("/api/playlist", api_playlist)])
     runner = web.AppRunner(app)
     await runner.setup()
