@@ -139,7 +139,7 @@ openOv(`<div style="text-align:center">${cv(t.title,'xl')}<h1 style="font-size:2
 ${t.has?`<button class="btn" data-a="pt" data-id="${t.id}" style="margin:0 0 10px">▶ Слушать</button>`:''}${own?`<p class="mu" style="text-align:center;margin:20px 0">Свои треки оценивать нельзя.</p>`:`<div class="big" id="big">${sel||'–'}</div><p class="mu" style="text-align:center">${votes[id]?'Твоя оценка, её можно изменить':'Выбери оценку от 1 до 10'}</p>
 <div class="eq" id="eq">${[...Array(10)].map((_,i)=>`<button data-a="bar" data-id="${i+1}" style="--hh:${34+i*9}%" class="${i<sel?'on':''}" aria-label="${i+1}"></button>`).join('')}</div>
 <button class="btn" id="go" data-a="send" data-id="${id}" ${sel?'':'disabled'}>${votes[id]?'Изменить оценку':'Оценить'}</button>`}
-<button class="btn ghost" data-a="pl" data-id="${id}">${pl.has(id)?'Убрать из плейлиста':'Добавить в плейлист'}</button>`)}
+<button class="btn ghost" data-a="pl" data-id="${id}">${pl.has(id)?'Убрать из плейлиста':'Добавить в плейлист'}</button>${own?`<button class="btn ghost" data-a="del" data-id="${id}" style="color:#ff6b78">Удалить трек</button>`:''}`)}
 function artist(id){const a=art(id)||{id,name:U.first_name,tg:U.username||'',bio:'',card:0},r=T.filter(t=>t.aid==id),m=r.filter(t=>t.n),avg=m.length?(m.reduce((s,t)=>s+t.avg,0)/m.length).toFixed(1):'—';
 const L=[['tgk','Тгк'],['sc','SoundCloud'],['tiktok','TikTok'],['ym','Яндекс Музыка'],['spotify','Spotify'],['vk','VK'],['ig','Instagram']].filter(([k])=>a[k]).map(([k,n])=>`<a class="chip" href="${esc(a[k])}" target="_blank" rel="noopener" style="text-decoration:none;color:inherit">${n}</a>`).join('');
 const pic=a.ph?`<div class="cv xl" style="--h:350;background:url(/photo/${a.id}) center/cover"></div>`:cv(a.name,'xl');
@@ -159,6 +159,9 @@ else if(a=='pt')playT(+id);else if(a=='pp'){au.paused?au.play():au.pause()}else 
 else if(a=='vs'){const n=el.closest('.rl').nextElementSibling;n&&n.scrollIntoView({behavior:'smooth'})}
 else if(a=='vt'){el.muted=!el.muted;el.paused&&el.play()}
 else if(a=='vr'){const vid=+el.dataset.v,sc2=+id;api('vrate',{vid,score:sc2}).then(r=>{const v=VD.find(x=>x.id==vid);v.avg=r.avg;v.n=r.n;vv[vid]=sc2;el.parentNode.querySelectorAll('button').forEach(b=>b.classList.toggle('on',+b.dataset.id==sc2));toast('Оценка сохранена');hap();setTimeout(()=>{const n=el.closest('.rl').nextElementSibling;n&&n.scrollIntoView({behavior:'smooth'})},500)}).catch(x=>toast(x.message))}
+else if(a=='del'){const go=()=>api('delete',{track:+id}).then(r=>{T=T.filter(t=>t.id!=+id);VD=VD.filter(v=>v.tid!=+id);pl.delete(+id);if(cur==+id){au.pause();cur=0}
+stack=[];$('#ov').classList.remove('open');tg&&tg.BackButton&&tg.BackButton.hide();render();toast(r.channel?'Трек удалён':'Удалён из приложения. Чтобы убрать пост из канала, обратись к администратору канала')}).catch(x=>toast(x.message));
+tg&&tg.showConfirm?tg.showConfirm('Удалить трек из приложения и из канала?',ok=>ok&&go()):confirm('Удалить трек?')&&go()}
 else if(a=='edit')toast('Нажми «🎤 Карточка артиста» в чате с ботом')});
 document.addEventListener('input',e=>{if(e.target.id=='seek'&&au.duration)au.currentTime=e.target.value/100*au.duration;if(e.target.id=='q'){q=e.target.value;$('#res').innerHTML=res()}});
 $('#app').innerHTML=skel();
