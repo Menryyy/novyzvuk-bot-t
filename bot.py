@@ -223,6 +223,9 @@ async def on_skip(cb: CallbackQuery):
 async def on_rate(cb: CallbackQuery):
     _, tid, score = cb.data.split(":")
     tid, score = int(tid), int(score)
+    if not db.execute("select 1 from tracks where id=?", (tid,)).fetchone():
+        await cb.answer("Этот пост устарел: трек не найден в базе бота.", show_alert=True)
+        return
     db.execute("insert or replace into votes values(?, ?, ?)", (tid, cb.from_user.id, score))
     db.commit()
     try:
