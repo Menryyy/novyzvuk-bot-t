@@ -28,7 +28,7 @@ db.execute("create table if not exists tracks(id integer primary key autoincreme
 db.execute("create table if not exists votes(track_id int, user_id int, score int, primary key(track_id, user_id))")
 db.execute("create table if not exists playlist(user_id int, track_id int, primary key(user_id, track_id))")
 db.execute("create table if not exists artists(user_id integer primary key, name text, tg text, bio text default '', sc text default '')")
-for col in ("author_id int", "file_id text", "msg_id int", "created int", "msg2 int"):
+for col in ("author_id int", "file_id text", "msg_id int", "created int", "msg2 int", "cover text", "lyrics text"):
     try:
         db.execute(f"alter table tracks add column {col}")
     except sqlite3.OperationalError:
@@ -36,6 +36,11 @@ for col in ("author_id int", "file_id text", "msg_id int", "created int", "msg2 
 for col in ("photo text", "tgk text", "tiktok text", "ym text", "spotify text", "vk text", "ig text", "card int default 0"):
     try:
         db.execute(f"alter table artists add column {col}")
+    except sqlite3.OperationalError:
+        pass
+for col in ("r1 real", "r2 real", "r3 real", "r4 real", "r5 real"):
+    try:
+        db.execute(f"alter table votes add column {col}")
     except sqlite3.OperationalError:
         pass
 # чистим тех, кто не создавал карточку и не публиковал треки
@@ -67,8 +72,9 @@ def conditions_kb() -> InlineKeyboardMarkup:
 UPLOAD_BTN = "🎵 Загрузить трек"
 CARD_BTN = "🎤 Карточка артиста"
 VIDEO_BTN = "🎬 Лирик-видео"
+TEXT_BTN = "📝 Текст песни"
 main_kb = ReplyKeyboardMarkup(
-    keyboard=[[KeyboardButton(text=UPLOAD_BTN), KeyboardButton(text=CARD_BTN)], [KeyboardButton(text=VIDEO_BTN)]], resize_keyboard=True)
+    keyboard=[[KeyboardButton(text=UPLOAD_BTN), KeyboardButton(text=CARD_BTN)], [KeyboardButton(text=VIDEO_BTN), KeyboardButton(text=TEXT_BTN)]], resize_keyboard=True)
 
 skip_kb = InlineKeyboardMarkup(inline_keyboard=[
     [InlineKeyboardButton(text="⏭ ПРОПУСТИТЬ", callback_data="skip")]])
@@ -173,8 +179,9 @@ async def publish(user, msg: Message, photo=None):
         await msg.answer("Сначала отправь трек 🎵")
         return
     author = f"@{user.username}" if user.username else user.full_name
-    tid = db.execute("insert into tracks(author, title, author_id, file_id, created) values(?, ?, ?, ?, ?)",
-                     (author, p["title"], user.id, p["file_id"], int(time.time()))).lastrowid
+    tid = db.execute("insert into tracks(author, title, author_id, file_id, created, cover) values(?, ?, ?, ?, ?, ?)",
+                     (author, p["title"], user.id, p["file_id"], int(time.time()),
+                      photo[-1].file_id if photo else None)).lastrowid
     db.execute("insert or ignore into artists(user_id, name, tg) values(?, ?, ?)",
                (user.id, user.full_name, user.username or ""))
     db.commit()
@@ -226,7 +233,7 @@ async def on_rate(cb: CallbackQuery):
     if not db.execute("select 1 from tracks where id=?", (tid,)).fetchone():
         await cb.answer("Этот пост устарел: трек не найден в базе бота.", show_alert=True)
         return
-    db.execute("insert or replace into votes values(?, ?, ?)", (tid, cb.from_user.id, score))
+    db.execute("insert or replace into votes(track_id, user_id, score) values(?, ?, ?)", (tid, cb.from_user.id, score))
     db.commit()
     try:
         await cb.message.edit_caption(caption=caption(tid), parse_mode="HTML", reply_markup=rating_kb(tid))
@@ -265,6 +272,8 @@ LINKS = {"tgk", "sc", "tiktok", "ym", "spotify", "vk", "ig"}
 db.execute("create table if not exists vids(id integer primary key autoincrement, track_id int, author_id int, file_id text, created int)")
 db.execute("create table if not exists vvotes(vid int, user_id int, score int, primary key(vid, user_id))")
 db.execute("create table if not exists vstate(user_id integer primary key, track_id int)")
+db.execute("create table if not exists reacts(track_id int, user_id int, kind text, primary key(track_id, user_id))")
+db.execute("create table if not exists lstate(user_id integer primary key, track_id int)")
 db.execute("create table if not exists cstate(user_id integer primary key, i int, d text)")
 db.commit()
 
@@ -419,15 +428,43 @@ async def video_in(m: Message):
                    parse_mode="HTML", reply_markup=main_kb)
 
 
+@dp.message(F.text == TEXT_BTN)
+async def text_start(m: Message):
+    rows = db.execute("select id, title from tracks where author_id=? order by id desc limit 12", (m.from_user.id,)).fetchall()
+    if not rows:
+        await m.answer("У тебя пока нет опубликованных треков.")
+        return
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=t[:40], callback_data=f"lt:{i}")] for i, t in rows])
+    await m.answer("📝 <b>К какому треку добавить текст?</b>", parse_mode="HTML", reply_markup=kb)
+
+
+@dp.callback_query(F.data.startswith("lt:"))
+async def text_pick(cb: CallbackQuery):
+    db.execute("insert or replace into lstate values(?, ?)", (cb.from_user.id, int(cb.data[3:])))
+    db.commit()
+    await cb.answer()
+    await cb.message.answer("✍️ Пришли текст песни одним сообщением. Он появится на странице трека в приложении.")
+
+
+@dp.message(F.text, lambda m: db.execute("select 1 from lstate where user_id=?", (m.from_user.id,)).fetchone() is not None)
+async def text_in(m: Message):
+    tid = db.execute("select track_id from lstate where user_id=?", (m.from_user.id,)).fetchone()[0]
+    db.execute("update tracks set lyrics=? where id=? and author_id=?", (m.text[:5000], tid, m.from_user.id))
+    db.execute("delete from lstate where user_id=?", (m.from_user.id,))
+    db.commit()
+    await m.answer("✅ <b>Текст сохранён!</b>", parse_mode="HTML", reply_markup=main_kb)
+
+
 async def media(req):
     kind, mid = req.match_info["kind"], int(req.match_info["id"])
-    if kind not in ("audio", "video"):
+    q = {"audio": "select file_id from tracks where id=?", "video": "select file_id from vids where id=?",
+         "cover": "select cover from tracks where id=?"}
+    if kind not in q:
         return web.Response(status=404)
-    r = db.execute("select file_id from tracks where id=?" if kind == "audio" else "select file_id from vids where id=?",
-                   (mid,)).fetchone()
+    r = db.execute(q[kind], (mid,)).fetchone()
     if not r or not r[0]:
         return web.Response(status=404)
-    path = os.path.join(DATA_DIR, "cache", f"{kind}{mid}." + ("mp3" if kind == "audio" else "mp4"))
+    path = os.path.join(DATA_DIR, "cache", f"{kind}{mid}." + {"audio": "mp3", "video": "mp4", "cover": "jpg"}[kind])
     if not os.path.exists(path):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         try:
@@ -483,25 +520,54 @@ def err(msg, status):
     return web.json_response({"error": msg}, status=status)
 
 
+LIKE_SQL = ("select user_id, track_id from votes where score>=8 "
+            "union select user_id, track_id from reacts where kind='fire'")
+
+
 async def api_bootstrap(req):
     u = user_from_init(req.headers.get("X-Init-Data", ""))
     if not u:
         return err("Открой приложение из Telegram", 401)
-    tracks = [{"id": r[0], "title": r[1], "aid": r[2], "d": r[3] or 0, "avg": round(r[4] or 0, 2), "n": r[5], "has": bool(r[6])}
+    uid = u["id"]
+    tracks = [{"id": r[0], "title": r[1], "aid": r[2], "d": r[3] or 0, "avg": round(r[4] or 0, 2), "n": r[5],
+               "has": bool(r[6]), "cov": bool(r[7]), "ly": r[8] or ""}
               for r in db.execute("""select t.id, t.title, t.author_id, t.created,
-                (select avg(score) from votes where track_id=t.id), (select count(*) from votes where track_id=t.id), t.file_id is not null
+                (select avg(score) from votes where track_id=t.id), (select count(*) from votes where track_id=t.id),
+                t.file_id is not null, t.cover is not null, t.lyrics
                 from tracks t join artists a on a.user_id=t.author_id order by t.id desc limit 300""")]
     keys = ("id", "name", "tg", "bio", "tgk", "sc", "tiktok", "ym", "spotify", "vk", "ig")
     artists = [{**{k: (v or "") for k, v in zip(keys, r)}, "ph": bool(r[11]), "card": bool(r[12])}
                for r in db.execute("select user_id, name, tg, bio, tgk, sc, tiktok, ym, spotify, vk, ig, photo, card from artists")]
-    pl = [r[0] for r in db.execute("select track_id from playlist where user_id=?", (u["id"],))]
-    votes = {str(a): b for a, b in db.execute("select track_id, score from votes where user_id=?", (u["id"],))}
+    pl = [r[0] for r in db.execute("select track_id from playlist where user_id=?", (uid,))]
+    votes, rv = {}, {}
+    for tid, score, *r in db.execute("select track_id, score, r1, r2, r3, r4, r5 from votes where user_id=?", (uid,)):
+        votes[str(tid)], rv[str(tid)] = score, r
+    rc = {str(a): b for a, b in db.execute("select track_id, kind from reacts where user_id=?", (uid,))}
+    liked = [r[0] for r in db.execute(f"select track_id from ({LIKE_SQL}) where user_id=?", (uid,))]
+    liked_me = {r[0] for r in db.execute(
+        f"select user_id from ({LIKE_SQL}) where track_id in (select id from tracks where author_id=?) and user_id!=?", (uid, uid))}
+    i_liked = {r[0] for r in db.execute(
+        f"select author_id from tracks where id in (select track_id from ({LIKE_SQL}) where user_id=?)", (uid,))}
     videos = [{"id": r[0], "tid": r[1], "aid": r[2], "avg": round(r[3] or 0, 2), "n": r[4]}
               for r in db.execute("""select v.id, v.track_id, v.author_id, (select avg(score) from vvotes where vid=v.id),
                 (select count(*) from vvotes where vid=v.id) from vids v order by v.id desc limit 100""")]
-    vv = {str(a): b for a, b in db.execute("select vid, score from vvotes where user_id=?", (u["id"],))}
-    return web.json_response({"me": {"aid": u["id"]}, "tracks": tracks, "artists": artists, "playlist": pl,
-                              "votes": votes, "videos": videos, "vv": vv})
+    vv = {str(a): b for a, b in db.execute("select vid, score from vvotes where user_id=?", (uid,))}
+    return web.json_response({"me": {"aid": uid}, "tracks": tracks, "artists": artists, "playlist": pl, "votes": votes,
+                              "rv": rv, "rc": rc, "liked": liked, "matches": sorted(liked_me & i_liked),
+                              "videos": videos, "vv": vv})
+
+
+async def notify_author(author_id, tid):
+    try:
+        await bot.send_message(
+            author_id,
+            "🎧 <b>Ваш трек оценили!</b>\n\n✨ Кто-то только что послушал вашу музыку и поставил оценку.\n"
+            "<i>Зайдите в приложение, чтобы узнать результат.</i>",
+            parse_mode="HTML",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(text="📊 Узнать результат", url=f"{APP_LINK}?startapp=rate_{tid}")]]))
+    except Exception as e:
+        print("Уведомление не доставлено:", repr(e))
 
 
 async def api_rate(req):
@@ -509,15 +575,18 @@ async def api_rate(req):
     if not u:
         return err("Открой приложение из Telegram", 401)
     b = await req.json()
-    tid, score = int(b.get("track", 0)), int(b.get("score", 0))
+    tid = int(b.get("track", 0))
+    r = [min(10.0, max(1.0, float(x))) for x in b.get("r", [])]
     row = db.execute("select author_id, msg_id from tracks where id=?", (tid,)).fetchone()
     if not row:
         return err("Трек не найден", 404)
     if row[0] == u["id"]:
         return err("Свои треки оценивать нельзя", 403)
-    if not 1 <= score <= 10:
-        return err("Оценка должна быть от 1 до 10", 400)
-    db.execute("insert or replace into votes values(?, ?, ?)", (tid, u["id"], score))
+    if len(r) != 5:
+        return err("Оцени все пять критериев", 400)
+    score = round(sum(r) / 5, 1)
+    db.execute("insert or replace into votes(track_id, user_id, score, r1, r2, r3, r4, r5) values(?, ?, ?, ?, ?, ?, ?, ?)",
+               (tid, u["id"], score, *r))
     db.commit()
     avg, n = db.execute("select avg(score), count(*) from votes where track_id=?", (tid,)).fetchone()
     if row[1]:
@@ -526,7 +595,24 @@ async def api_rate(req):
                                            parse_mode="HTML", reply_markup=rating_kb(tid))
         except Exception as e:
             print("Не обновилась подпись:", e)
-    return web.json_response({"avg": round(avg, 2), "n": n})
+    await notify_author(row[0], tid)
+    return web.json_response({"avg": round(avg, 2), "n": n, "score": score})
+
+
+async def api_react(req):
+    u = user_from_init(req.headers.get("X-Init-Data", ""))
+    if not u:
+        return err("Открой приложение из Telegram", 401)
+    b = await req.json()
+    tid, kind = int(b.get("track", 0)), b.get("kind")
+    if not db.execute("select 1 from tracks where id=?", (tid,)).fetchone():
+        return err("Трек не найден", 404)
+    if kind in ("fire", "dis"):
+        db.execute("insert or replace into reacts values(?, ?, ?)", (tid, u["id"], kind))
+    else:
+        db.execute("delete from reacts where track_id=? and user_id=?", (tid, u["id"]))
+    db.commit()
+    return web.json_response({"ok": True})
 
 
 async def api_playlist(req):
@@ -585,7 +671,7 @@ async def index(req):
 
 async def main():
     app = web.Application()
-    app.add_routes([web.get("/", index), web.get("/photo/{uid}", photo_route), web.get("/media/{kind}/{id}", media), web.post("/api/vrate", api_vrate), web.post("/api/delete", api_delete), web.get("/api/bootstrap", api_bootstrap),
+    app.add_routes([web.get("/", index), web.get("/photo/{uid}", photo_route), web.get("/media/{kind}/{id}", media), web.post("/api/vrate", api_vrate), web.post("/api/react", api_react), web.post("/api/delete", api_delete), web.get("/api/bootstrap", api_bootstrap),
                     web.post("/api/rate", api_rate), web.post("/api/playlist", api_playlist)])
     runner = web.AppRunner(app)
     await runner.setup()
